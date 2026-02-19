@@ -1,6 +1,8 @@
 import math
 import random
 import time
+if False:
+	from warnings import deprecated
 from io import BufferedWriter, BufferedReader
 from math import sqrt
 from typing import Iterable, overload, Optional, Union, Callable, List, Generator, Any, Dict, Type, Tuple
@@ -15,7 +17,10 @@ except ModuleNotFoundError:
 import abc
 from abc import abstractmethod
 
-from core import Matrix, ColVector, RowVector, DEBUG, rangelen, ConvolutionImage, Tensor, EqIf
+from core import Matrix, ColVector, RowVector, DEBUG, rangelen, ConvolutionImage, Tensor, EqIf, ConvolutionImage_, \
+	ConvolutionImageMatrix, ConvolutionImageColVector, rand_nk_to_k, descartes_product
+
+exec('deprecated = lambda x: x')
 
 
 class Layer(metaclass=abc.ABCMeta):
@@ -49,15 +54,15 @@ class Layer(metaclass=abc.ABCMeta):
 
 
 class NeuralNetworks(Layer):
+	'''
+	神经网络模型
+	'''
+
 	def __init__(self, layers: Iterable[Layer] = ()):
 		self.layers = list(layers)
 
 	def add_layer(self, layer: Layer):
 		self.layers.append(layer)
-
-	@staticmethod
-	def loss(delta: ColVector):
-		return (delta * delta.to_row())[0][0]
 
 	def predict(self, inputs):
 		for layer in self.layers:
@@ -250,6 +255,7 @@ class ActivationLayer(Layer):
 		return EqIf.ALL_EQ
 
 
+@deprecated
 class UnfoldLayer(Layer):
 	'''
 	展开
@@ -305,6 +311,7 @@ class UnfoldLayer(Layer):
 		return self.depth * self.width * self.height,
 
 
+@deprecated
 class ConvolutionalLayer(Layer):
 	'''
 	卷积层
@@ -361,7 +368,7 @@ class ConvolutionalLayer(Layer):
 			for kernel in range(count):
 				self.biases.append(
 					ConvolutionImage.new_all(
-						*ConvolutionImage.convolut_size(input_height, input_width, height, width, pad_height, pad_width),
+						*ConvolutionImage.convolve_size(input_height, input_width, height, width, pad_height, pad_width),
 						core.rand_nk_to_k(1 / (input_width * input_height))
 					)
 				)
@@ -374,12 +381,12 @@ class ConvolutionalLayer(Layer):
 			raise \
 				ValueError
 		for weights, biases in zip(self.weights, self.biases):
-			outputs = ConvolutionImage.zero(ConvolutionImage.convolut_size(*inputs[0].size, *weights[0].size, self.pad_height, self.pad_width))
+			outputs = ConvolutionImage.zero(ConvolutionImage.convolve_size(*inputs[0].size, *weights[0].size, self.pad_height, self.pad_width))
 			if DEBUG and len(inputs) != len(weights):
 				raise \
 					ValueError(f'输入的长度为{len(inputs)}, 卷积核的厚度为{len(weights)}, 不一样。')
 			for inputs_, kernel in zip(inputs, weights):
-				outputs += inputs_.pad(self.pad_height, self.pad_width).convolut(kernel)
+				outputs += inputs_.pad(self.pad_height, self.pad_width).convolve(kernel)
 			outputs += biases
 			# for row in rangelen(outputs):
 			# 	for col in rangelen(outputs[row]):
@@ -397,13 +404,13 @@ class ConvolutionalLayer(Layer):
 				append += (
 					deltas[i]
 					.pad(weights[0].height - 1, weights[0].width - 1)
-					.convolut(weights[layer].turn_π())
+					.convolve(weights[layer].turn_π())
 					.unpad(self.pad_height, self.pad_width)
 				)
 				weights[layer] += (
 					self.inputs[layer]
 					.pad(self.pad_height, self.pad_width)
-					.convolut(deltas[i])
+					.convolve(deltas[i])
 				) * learning_rate
 			ret.append(append)
 		return ret
@@ -436,6 +443,90 @@ class ConvolutionalLayer(Layer):
 		return len(self.weights), self.biases[0].height, self.biases[0].width
 
 
+class PadLayer(Layer):
+	'''
+	扩展层
+	'''
+
+	def __init__(self, inputs_size: Tuple[int, ...], pad_width: int):
+		self.inputs_size = inputs_size
+		self.pad_width = pad_width
+
+	def forward(self, inputs: ConvolutionImageColVector):
+		outputs = inputs.to_np_matrix()
+		for i in range(inputs.height):
+			for j in range(inputs.width):
+				outputs[i][j] = outputs[i][j].pad(self.pad_width)
+		return ConvolutionImageColVector.from_np_matrix(outputs)
+
+	def backward(self, deltas: ConvolutionImageColVector, learning_rate: float):
+		outputs = deltas.to_np_matrix()
+		for i in range(deltas.height):
+			for j in range(deltas.width):
+				outputs[i][j] = outputs[i][j].unpad(self.pad_width)
+		return ConvolutionImageColVector.from_np_matrix(outputs)
+
+	def to_value(self):
+		raise NotImplementedError
+
+	@classmethod
+	def from_value(cls, value):
+		raise NotImplementedError
+
+	def input_size(self) -> Union[Tuple[Union[int, EqIf], ...], EqIf]:
+		return self.inputs_size
+
+	def output_size(self) -> Union[Tuple[Union[int, EqIf], ...], EqIf]:
+		return tuple(np.array(self.inputs_size) - self.pad_width)
+
+
+class ConvolutionalLayer_(Layer):
+	'''
+	卷积层
+	'''
+
+	@overload
+	def __init__(self, input_size: Tuple[int, ...], conv_size: Tuple[int, ...], /, mat_height: int, mat_width: int): ...
+	@overload
+	def __init__(self, weights: ConvolutionImageMatrix, biases: ConvolutionImageColVector): ...
+
+	def __init__(self, weights, biases, mat_height=None, mat_width=None):
+		if mat_height is not None and mat_width is not None:
+			input_size: Tuple[int, ...] = weights
+			conv_size: Tuple[int, ...] = biases
+			weights = ConvolutionImageMatrix(
+				Tensor.new_all((mat_height, mat_width) + conv_size, rand_nk_to_k(1 / (mat_width * math.prod(conv_size))))
+			)
+			biases = ConvolutionImageColVector(
+				Tensor.new_all((mat_height, 1) + tuple(ConvolutionImage_.inner_convolve_size(conv_size, input_size)), rand_nk_to_k(1 / (mat_width * math.prod(input_size))))
+			)
+		self.weights = weights
+		self.biases = biases
+
+	def forward(self, inputs: ConvolutionImageColVector) -> ConvolutionImageColVector:
+		return self.weights.inner * inputs + self.biases
+
+	def backward(self, deltas: ConvolutionImageColVector, learning_rate: float) -> ConvolutionImageColVector:
+		self.biases += deltas * learning_rate
+		self.weights += deltas.inner * self.inputs.to_row() * learning_rate
+		ret = self.weights.T.outer * deltas
+		return ret
+
+	def to_value(self):
+		raise NotImplementedError
+
+	@classmethod
+	def from_value(cls, value):
+		raise NotImplementedError
+
+	def input_size(self) -> Union[Tuple[Union[int, EqIf], ...], EqIf]:
+		return (self.weights.width, 1) + ConvolutionImage_.convolve_size(self.weights.size[2:], self.biases.size[2:])
+
+	def output_size(self) -> Union[Tuple[Union[int, EqIf], ...], EqIf]:
+		return self.biases.size
+
+
+@deprecated
 class PoolingLayer(Layer):
 	'''
 	池化层
@@ -557,10 +648,93 @@ class PoolingLayer(Layer):
 		return self.old_depth, self.old_height // self.scale, self.old_width // self.scale
 
 
+class PoolingLayer_(Layer):
+	'''
+	池化层
+	'''
+
+	def __init__(self, inputs_size: Tuple[int, ...], scales: Tuple[int, ...], mat_height: int):
+		if (np.array(inputs_size) % np.array(scales)).any():
+			raise ValueError(f'输入的大小{inputs_size}不能被缩放大小{scales}整除')
+		self.inputs_size = inputs_size
+		self.scales = scales
+		self.mat_height = mat_height
+
+	def forward(self, inputs: ConvolutionImageColVector):
+		outputs_size = self.output_size()[2:]
+		ret = []
+		for i in range(self.mat_height):
+			append = ConvolutionImage_(np.zeros(outputs_size))
+			for big_pos in descartes_product(outputs_size):
+				append.value[big_pos] = self.pool(
+					[
+						inputs.value[(i, 0) + tuple(np.array(k) + np.array(big_pos) * np.array(self.scales))]
+						for k in descartes_product(self.scales)
+					]
+				)
+			ret.append([append])
+		return ConvolutionImageColVector.from_np_matrix(np.matrix(ret))
+
+	def backward(self, deltas: ConvolutionImageColVector, learning_rate: float):
+		output_size = self.output_size()[2:]
+		ret = []
+		for i in range(self.mat_height):
+			append = ConvolutionImage_(np.zeros(self.inputs_size))
+			for big_pos in descartes_product(output_size):
+				append_sets = self.unpool(
+					[
+						self.inputs.value[(i, 0) + tuple(np.array(k) + np.array(big_pos) * np.array(self.scales))]
+						for k in descartes_product(self.scales)
+					],
+					deltas.value[(i, 0) + big_pos]
+				)
+				for index, k in enumerate(descartes_product(self.scales)):
+					append.value[tuple(np.array(k) + np.array(big_pos) * np.array(self.scales))] = append_sets[index]
+			ret.append([append])
+		return ConvolutionImageColVector.from_np_matrix(np.matrix(ret))
+
+	def to_value(self):
+		pass
+
+	@classmethod
+	def from_value(cls, value):
+		pass
+
+	def input_size(self) -> Union[Tuple[Union[int, EqIf], ...], EqIf]:
+		return (self.mat_height, 1) + self.inputs_size
+
+	def output_size(self) -> Union[Tuple[Union[int, EqIf], ...], EqIf]:
+		return (self.mat_height, 1) + tuple(np.array(self.inputs_size) // np.array(self.scales))
+
+	@abstractmethod
+	def pool(self, inputs: List[float]) -> float: return 0.
+
+	@abstractmethod
+	def unpool(self, inputs: List[float], delta: float) -> List[float]: return []
+
+
+class AvgPoolingLayer(PoolingLayer_):
+	def pool(self, inputs: List[float]) -> float:
+		return sum(inputs) / len(inputs)
+
+	def unpool(self, inputs: List[float], delta: float) -> List[float]:
+		return [delta] * len(inputs)
+
+
+class MaxPoolingLayer(PoolingLayer_):
+	def pool(self, inputs: List[float]) -> float:
+		return max(inputs)
+
+	def unpool(self, inputs: List[float], delta: float) -> List[float]:
+		ret = [0.] * len(inputs)
+		ret[inputs.index(max(inputs))] = delta
+		return ret
+
+
 LAYER_NAMES: Dict[Type[Layer], str] = {
 	Layer: 'none',
 	NeuralNetworks: 'nn',
-	ConnectLayer: 'mlp',
+	ConnectLayer: 'fcn',
 	ActivationLayer: 'act',
 	UnfoldLayer: 'lay',
 	ConvolutionalLayer: 'conv',
@@ -573,78 +747,6 @@ NAME_LAYERS: Dict[str, Type[Layer]] = {
 
 if __name__ == '__main__':
 	random.seed(114514)
-	'''activation = Activation(core.leaky_relu(.5), core.leaky_relu_derivative(.5))
-	ai = NeuralNetworks(
-		(
-			ConnectLayer(8, 2, activation),
-			ConnectLayer(8, 8, activation),
-			ConnectLayer(8, 8, activation),
-			ConnectLayer(8, 8, activation),
-			ConnectLayer(8, 8, activation),
-			ConnectLayer(1, 8, activation),
-		)
-	)
-	func = lambda x, y: float(int(x) ^ int(y))
-	rate = 0.05
-	data = [
-		ColVector([0, 0]),
-		ColVector([0, 1]),
-		ColVector([1, 0]),
-		ColVector([1, 1]),
-	]
-	print(ai.predict(ColVector([0, 0])), func(0, 0))
-	for j in range(10):
-		for n in data:
-			loss = 0
-			for i in range(500):
-				outputs = ai.predict(n)
-				targets = ColVector([func(*n)])
-				ai.train(targets - outputs, rate)
-				# print(outputs, targets, 'asdfg')
-				d = targets - outputs
-				loss += d.square()
-			loss /= 500
-			# 	rate *= 1 - 1 / (1 << 14)
-			# print(f'{rate=}')
-			# if j % 100 == 0:
-			print('tst', n, outputs[0], func(*n))
-			print('loss:', loss)
-	print(ai.predict(ColVector([0, 0])), func(0, 0))
-	# '''
-	'''activation = Activation(core.leaky_relu(.5), core.leaky_relu_derivative(.5))
-	ai = NeuralNetworks(
-		(
-			ConnectLayer(8, 2),
-			ActivationLayer(activation),
-			ConnectLayer(8, 8),
-			ActivationLayer(activation),
-			# ConnectLayer(8, 8),
-			# ActivationLayer(activation),
-			# ConnectLayer(8, 8),
-			# ActivationLayer(activation),
-			ConnectLayer(8, 8),
-			ActivationLayer(activation),
-			ConnectLayer(1, 8),
-			ActivationLayer(activation),
-		)
-	)
-	train_data = [([random.uniform(0, 3.14159), 0], [0.]) for i in range(500)]
-	func = lambda x: math.sin(x[0]) / 2 + .5
-	for inputs, targets in train_data:
-		targets[0] = func(inputs)
-	for j in range(10):
-		loss = 0
-		for inputs, targets in train_data:
-			for i in range(10):
-				outputs = ai.predict(ColVector(inputs))
-				# print(outputs)
-				ai.train(ColVector(targets) - outputs, 0.05)
-				loss += (ColVector(targets) - outputs).square()
-		print('loss:', loss / (500 * len(train_data)))
-		outputs = ai.predict(ColVector([1.57, 0.]))
-		print('ans:', outputs, func([1.57, 0.]))
-		# time.sleep(5)
-	# '''
 	from PIL import Image
 	'''ai = NeuralNetworks(
 		(
@@ -753,7 +855,7 @@ if __name__ == '__main__':
 	outputs = ai.predict([ConvolutionImage(np.zeros((32, 32)))])
 	print(outputs)
 	# '''
-	ai = NeuralNetworks(
+	'''ai = NeuralNetworks(
 		(
 			ConvolutionalLayer(3, 3, 1, 2, 1, 1, 16, 16),
 			PoolingLayer(16, 16, 4, 2),
@@ -820,3 +922,21 @@ if __name__ == '__main__':
 	train(1, True)
 	train(1, True)
 	print(ai.layers[0].weights)
+	#'''
+	'''conv_layer = ConvolutionalLayer_((10,), (3,), 1, 2)
+	print(conv_layer.input_size(), conv_layer.output_size())
+	for i in range(256):
+		inputs = np.zeros((2, 10))
+		r = random.randrange(0, 8)
+		is_put = bool(random.randrange(2))
+		if is_put:
+			inputs[0, r] = 1
+			inputs[0, r + 2] = 1
+			inputs[1, r + 1] = 0.5
+		conv_layer.inputs = ConvolutionImageColVector(inputs)
+		print(conv_layer.inputs)
+		outputs = conv_layer.forward(conv_layer.inputs)
+		print(sum(outputs.value[0][0]), is_put)
+		deltas = ConvolutionImageColVector.new_all((1, 8), lambda pos: (is_put - sum(outputs.value[0][0])) / 8)
+		conv_layer.backward(deltas, 0.05)
+	#'''
